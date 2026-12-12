@@ -67,7 +67,10 @@ class MainActivity : SDLActivity() {
      */
     @Suppress("unused")
     fun openLauncherFromEngine() {
-        runOnUiThread { startActivity(Intent(this, LauncherActivity::class.java)) }
+        runOnUiThread {
+            startActivity(Intent(this, LauncherActivity::class.java)
+                .putExtra("pausedCampaign", EngineSettings.stringValue(this, "gSettings.ActiveCampaign", "")))
+        }
     }
 
     private fun openPaperOptions() {

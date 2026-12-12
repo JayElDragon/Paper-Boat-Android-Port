@@ -1,3 +1,11 @@
+# Paper Boat for Android
+
+[Download the V1.2 APK](https://github.com/JayElDragon/Paper-Boat-Android-Port/releases/tag/V1.2) · [Novedades / What’s new](docs/ANDROID-V1.2.md) · [Android build guide](ANDROID.md)
+
+**Play → Campaigns** opens the original game, Master Quest, Master Quest Jr., Dark Star Edition and Pro Mode. Supply your own USA ROM. Mod conversion is experimental and may omit events, maps and battles.
+
+![Android campaign picker](docs/images/android-campaigns.png)
+
 # PaperBoat
 *Harbour Masters port of Paper Mario 64*
 
@@ -72,6 +80,57 @@ Custom assets are packed in `.o2r` or `.otr` files. To use custom assets, place 
 If you're interested in creating and/or packing your own custom asset `.o2r`/`.otr` files, check out the following tools:
 * [**retro - OTR and O2R generator**](https://github.com/HarbourMasters64/retro)
 * [**fast64 - Blender plugin (Note that PM64 is not fully supported at this time)**](https://github.com/HarbourMasters/fast64)
+
+---
+
+# ROM Hacks & Campaign Mods (Star Rod → PaperBoat)
+
+PaperBoat now includes a **Native Mod Platform** (`mod.json` v1, dynamic map/battle/table registries, 64-bit Runtime EVT VM with 695 native `API_CALLABLE` symbols, sandboxed **Lua 5.4** scripting, and isolated per-campaign saves) paired with **`sr2paperboat`** — a clean-room PC converter for legacy N64 Star Rod `.mod` patches such as **Paper Mario: Master Quest** (`PMMQ 1.5.1.1`) and **Master Quest Jr.**
+
+### Android campaigns
+
+For the four bundled patches, choose **Play** and select a campaign. For additional Star Rod patches, open **Options → System → Mods → Import .o2r / .mod**. Conversions run locally. See [the full V1.2 notes](docs/ANDROID-V1.2.md) for compatibility and save handling.
+
+### Optional PC Converter (GUI or CLI)
+
+If you also want to include all 3D `PM64:SHAPE` maps via Torch or convert on PC:
+- **Graphical App (no command line):**
+  ```powershell
+  $env:PYTHONPATH = "tools"
+  python -m sr2paperboat gui
+  ```
+- **Command Line:**
+  ```powershell
+  $env:PYTHONPATH = "tools"
+  python -m sr2paperboat convert `
+    --rom "path\to\Paper Mario (USA).z64" `
+    --mod "path\to\PMMQ_1.5.1.1.mod" `
+    --out "pmmq_1.5.1.1.o2r" `
+    --id "pmmq_1_5_1_1" `
+    --name "Paper Mario: Master Quest" `
+    --version "1.5.1.1" `
+    --lua-script "tools\sr2paperboat\logic_packs\pmmq_1_5_1_1\main.lua"
+  ```
+  *(Pass `--torch-exe path\to\torch.exe` to also convert all modified/added 3D `PM64:SHAPE` maps via Torch.)*
+
+### What `sr2paperboat` Converts Automatically
+| Layer | Format Inside `.o2r` | Example (`PMMQ 1.5.1.1`) |
+| :--- | :--- | :--- |
+| **Title Screen & Logo** | `title_screen/*` (`OBLB` + `OTEX`) | 6 native assets |
+| **3D Map Shapes** *(with `--torch-exe`)* | `shapes/*` (`PM64:SHAPE`, DLists, Vtx) | 11,314 Fast3D resources |
+| **Map Collisions** | `collisions/<map>_hit` (`OBLB`) | 168 little-endian collision files |
+| **Backgrounds** | `backgrounds/*` (`CI8` + `RGBA16` `OTEX`) | 37 assets |
+| **NPC & Enemy Sprites** | `sprites/npc_sprite_XXX` (`OBLB`) | 242 sprites (126 new, 116 modified) |
+| **Dialogue & Custom Text** | `messages/mod_<SS>_<IIII>` (`OBLB`) | 1,205 messages (incl. Section `0x2F`) |
+| **Enemy, Item & Move Tables** | `tables/*.json` | 146 enemies, 60 items, 78 moves |
+| **Added Maps, Battles & EVT** | `maps/registry.json`, `battles/registry.json`, `evt/bundle.pbevt.json` | 24 maps, 86 EVT scripts, 129 battles |
+| **Custom Mod Mechanics** | `scripts/main.lua` (Sandboxed Lua 5.4) | Clean-room logic pack + persistent `modVars` |
+
+> **Inspect any Star Rod `.mod` without a ROM:**
+> ```powershell
+> $env:PYTHONPATH = "tools"
+> python -m sr2paperboat audit --mod "path\to\PMMQ_1.5.1.1.mod" --hooks
+> ```
 
 # Development
 

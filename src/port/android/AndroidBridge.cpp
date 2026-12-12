@@ -24,6 +24,7 @@
 #include <string>
 
 #include "extractor/GameExtractor.h"
+#include "port/mod/StarRodConverter.h"
 #include "ship/Context.h"
 #include "ship/window/Window.h"
 #include "ship/window/gui/Gui.h"
@@ -88,6 +89,10 @@ void PaperboatApplyPendingSettings() {
             && key.rfind("gEnhancements.",0) != 0 && key.rfind("gCheats.",0) != 0
             && key.rfind("gXR.",0) != 0
             && key != "gTextureFilter" && key != "gVsyncEnabled") continue;
+        if (line[0] == 's') {
+            CVarSetString(key.c_str(), line.substr(second + 1).c_str());
+            continue;
+        }
         try {
             const float value = std::stof(line.substr(second+1));
             if (line[0] == 'f') CVarSetFloat(key.c_str(), value);
@@ -108,6 +113,33 @@ JNIEXPORT jfloat JNICALL Java_dev_net64_paperboat_EngineSettings_readValue(
     if (Ship::Context::GetRawInstance() == nullptr) return fallback;
     const auto key = ToStdString(env,jKey);
     return floating ? CVarGetFloat(key.c_str(),fallback) : static_cast<float>(CVarGetInteger(key.c_str(),static_cast<int32_t>(fallback)));
+}
+
+JNIEXPORT jstring JNICALL Java_dev_net64_paperboat_EngineSettings_readString(
+    JNIEnv* env, jobject, jstring jKey, jstring jFallback) {
+    if (Ship::Context::GetRawInstance() == nullptr) return jFallback;
+    const auto key = ToStdString(env, jKey);
+    const auto fallback = ToStdString(env, jFallback);
+    const char* value = CVarGetString(key.c_str(), fallback.c_str());
+    return env->NewStringUTF(value != nullptr ? value : fallback.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_dev_net64_paperboat_ModStore_nativeConvertStarRodMod(
+    JNIEnv* env, jobject, jstring jRomPath, jstring jModPath, jstring jOutO2rPath) {
+    const auto romPath = ToStdString(env, jRomPath);
+    const auto modPath = ToStdString(env, jModPath);
+    const auto outO2rPath = ToStdString(env, jOutO2rPath);
+    const auto res = StarRodConverter::ConvertModFile(romPath, modPath, outO2rPath);
+    if (!res.ok) {
+        return env->NewStringUTF(("ERR|" + res.error).c_str());
+    }
+    const std::string summary =
+        std::to_string(res.actorOverrides) + " enemies, " +
+        std::to_string(res.itemOverrides) + " items, " +
+        std::to_string(res.moveOverrides) + " moves, " +
+        std::to_string(res.messagesAdded + res.messagesModified) + " messages";
+    const std::string payload = "OK|" + res.campaignId + "|" + res.campaignName + "|" + summary;
+    return env->NewStringUTF(payload.c_str());
 }
 
 JNIEXPORT void JNICALL Java_dev_net64_paperboat_EngineSettings_queueChanges(JNIEnv* env, jobject, jstring data) {

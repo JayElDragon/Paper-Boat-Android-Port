@@ -8,7 +8,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import org.json.JSONObject
 
 /**
  * The mods folder, as the engine sees it. It loads everything in `mods/` sorted
@@ -18,6 +20,18 @@ import java.util.zip.ZipOutputStream
  * suffix makes the engine skip it, which is how on/off is stored.
  */
 object ModStore {
+
+    init {
+        System.loadLibrary("SDL2")
+        System.loadLibrary("main")
+    }
+
+    private external fun nativeConvertStarRodMod(romPath: String, modPath: String, outO2rPath: String): String
+
+    data class ImportedCampaign(val id: String, val name: String, val summary: String)
+
+    /** Last Star Rod .mod converted during importArchive, so ModsActivity can offer 1-tap activation. */
+    @Volatile var lastImportedCampaign: ImportedCampaign? = null
 
     private const val TAG = "ModStore"
     private const val DISABLED_SUFFIX = ".disabled"
@@ -38,13 +52,79 @@ object ModStore {
             }
     }
 
+    data class Campaign(
+        val id: String,
+        val name: String,
+        val version: String,
+        val saveNamespace: String,
+        val file: File
+    )
+
+    // Match ModManager::SanitizeNamespace so the save browser and engine agree.
+    private fun saveKey(raw: String): String = buildString {
+        for (c in raw) {
+            if (length == 48) break
+            when (c) {
+                in 'A'..'Z' -> append(c.lowercaseChar())
+                in 'a'..'z', in '0'..'9', '_', '-' -> append(c)
+                ' ', '.' -> append('_')
+            }
+        }
+    }
+
+    /** Reads campaign mod.json manifests from mods/. */
+    fun listCampaigns(context: Context): List<Campaign> {
+        val dir = GameAssets.modsDir(context)
+        dir.mkdirs()
+        val result = mutableListOf<Campaign>()
+        for (file in (dir.listFiles() ?: emptyArray())) {
+            if (file.name.endsWith(DISABLED_SUFFIX, ignoreCase = true)) continue
+            val text = readManifestText(file) ?: continue
+            try {
+                val obj = JSONObject(text)
+                if (obj.optString("format") != "paperboat-mod") continue
+                if (obj.optInt("schemaVersion", 0) != 1) continue
+                if (obj.optString("type", "addon") != "campaign") continue
+                val id = obj.optString("id", "")
+                if (id.isEmpty()) continue
+                val name = obj.optString("name", id)
+                val version = obj.optString("version", "0.0.0")
+                val ns = saveKey(obj.optString("saveNamespace", id)).ifEmpty { saveKey(id) }
+                if (ns.isEmpty()) continue
+                result += Campaign(id, name, version, ns, file)
+            } catch (_: Exception) {
+                // Ignore malformed manifests
+            }
+        }
+        return result.sortedBy { it.name.lowercase() }
+    }
+
+    private fun readManifestText(file: File): String? {
+        if (file.isDirectory) {
+            val manifest = File(file, "mod.json")
+            return if (manifest.isFile) manifest.readText() else null
+        }
+        if (!file.isFile || (!file.name.endsWith(".o2r", true) && !file.name.endsWith(".zip", true))) {
+            return null
+        }
+        return try {
+            ZipFile(file).use { zf ->
+                val entry = zf.getEntry("mod.json") ?: return null
+                zf.getInputStream(entry).bufferedReader().use { it.readText() }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Mods in load order: the last entry wins where two mods touch the same file. */
     fun list(context: Context): List<Mod> {
         val dir = GameAssets.modsDir(context)
         dir.mkdirs()
+        val campaignFiles = listCampaigns(context).map { it.file.name }.toSet()
 
         return (dir.listFiles() ?: emptyArray())
-            .filter { it.name != "place_mods_here.txt" }
+            .filter { it.name != "place_mods_here.txt" && it.name !in campaignFiles }
             .sortedBy { it.name }
             .map { file ->
                 val enabled = !file.name.endsWith(DISABLED_SUFFIX, ignoreCase = true)
@@ -97,11 +177,14 @@ object ModStore {
         return null
     }
 
-    /** Copies an `.o2r`/`.zip` picked through the document picker into the mods folder. */
+    /** Copies an `.o2r`/`.zip` — or converts a Star Rod `.mod` on-device — into the mods folder. */
     fun importArchive(context: Context, uri: Uri): String? {
         val displayName = queryDisplayName(context, uri) ?: return "Could not read the file's name."
+        if (displayName.endsWith(".mod", true)) {
+            return importStarRodMod(context, uri, displayName)
+        }
         if (!displayName.endsWith(".o2r", true) && !displayName.endsWith(".zip", true)) {
-            return "$displayName is not a mod. Mods are .o2r or .zip files, or folders."
+            return "$displayName is not a mod. Pick a Star Rod .mod file, an .o2r/.zip archive, or a folder."
         }
 
         val target = nextFreeFile(context, displayName)
@@ -115,6 +198,63 @@ object ModStore {
             target.delete()
             Log.e(TAG, "Import of $displayName failed", error)
             "Could not import $displayName: ${error.message ?: error}"
+        }
+    }
+
+    data class BuiltIn(val title: String, val asset: String) {
+        val id get() = saveKey(asset.dropLast(4))
+    }
+    val builtIns = listOf(
+        BuiltIn("Master Quest 1.5.1.1", "PMMQ_1.5.1.1.mod"),
+        BuiltIn("Master Quest Jr. 1.5.1.2", "PMMQ_Jr._1.5.1.2.mod"),
+        BuiltIn("Dark Star Edition 1.5.3h5", "DarkStarEdition_v1.5.3h5.bps"),
+        BuiltIn("Pro Mode 0.1.6", "Paper_Mario_Pro_Mode_v0.1.6.bps")
+    )
+
+    fun installCampaign(context: Context, pack: BuiltIn): String? =
+        importStarRodMod(context, null, pack.asset)
+
+    private fun importStarRodMod(context: Context, uri: Uri?, displayName: String): String? {
+        val rom = GameAssets.romFile(context)
+        if (!rom.isFile) {
+            return "Import your vanilla Paper Mario (USA) ROM first before importing a .mod hack."
+        }
+        if (File(displayName).name != displayName || '|' in displayName) return "Invalid mod name."
+        val tempDir = File(context.cacheDir, "starrod-" + java.util.UUID.randomUUID())
+        if (!tempDir.mkdir()) return "Could not prepare mod conversion."
+        val tempMod = File(tempDir, displayName)
+        val outName = displayName.dropLast(4) + ".o2r"
+        val outFile = File(GameAssets.modsDir(context).apply { mkdirs() }, outName)
+        return try {
+            if (outFile.exists() || listCampaigns(context).any { it.id == saveKey(displayName.dropLast(4)) }) {
+                return "This campaign is already installed. Choose it under Active Campaign."
+            }
+            val stream = if (uri == null) context.assets.open("campaigns/$displayName")
+                else context.contentResolver.openInputStream(uri)
+            stream.use { input ->
+                requireNotNull(input) { "Could not open $displayName." }
+                FileOutputStream(tempMod).use { output -> input.copyTo(output, COPY_BUFFER) }
+            }
+            val reply = nativeConvertStarRodMod(rom.absolutePath, tempMod.absolutePath, outFile.absolutePath)
+            tempMod.delete()
+            if (reply.startsWith("OK|")) {
+                val parts = reply.split("|", limit = 4)
+                if (parts.size == 4) {
+                    lastImportedCampaign = ImportedCampaign(parts[1], parts[2], parts[3])
+                }
+                null
+            } else {
+                outFile.delete()
+                reply.removePrefix("ERR|")
+            }
+        } catch (error: Exception) {
+            tempMod.delete()
+            outFile.delete()
+            Log.e(TAG, "Conversion of $displayName failed", error)
+            "Could not convert $displayName: ${error.message ?: error}"
+        } finally {
+            tempMod.delete()
+            tempDir.delete()
         }
     }
 

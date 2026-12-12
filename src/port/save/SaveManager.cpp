@@ -1,5 +1,7 @@
 #include "SaveManager.h"
 #include "SaveTypes.h"
+#include "port/mod/LuaRuntime.h"
+#include "port/mod/ModManager.h"
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -470,8 +472,12 @@ ordered_json ConvertSaveData_to_JSON(SaveData* saveData) {
     return jsonSave;
 }
 
+static std::string ActiveSaveDir() {
+    return Ship::Context::GetPathRelativeToAppDirectory(ModManager::GetSaveDirectory(), "pm64");
+}
+
 static std::string GlobalsPath() {
-    return Ship::Context::GetPathRelativeToAppDirectory("saves/globals.json", "pm64");
+    return Ship::Context::GetPathRelativeToAppDirectory(ModManager::GetSaveDirectory() + "globals.json", "pm64");
 }
 
 static void StampGlobals(SaveGlobals* globals) {
@@ -487,7 +493,7 @@ static void WriteGlobals(const SaveGlobals* globals) {
     j["useMonoSound"] = globals->useMonoSound;
     j["lastFileSelected"] = globals->lastFileSelected;
 
-    std::string dir = Ship::Context::GetPathRelativeToAppDirectory("saves/", "pm64");
+    std::string dir = ActiveSaveDir();
     if (!fs::exists(dir)) {
         fs::create_directories(dir);
     }
@@ -528,10 +534,22 @@ void SaveManager_Init() {
 
         SaveData* saveData = (SaveData*) ev->saveData;
         ordered_json jsonSaveFile = ConvertSaveData_to_JSON(saveData);
+        const std::string activeCampaignId = ModManager::GetActiveCampaignId();
+        if (!activeCampaignId.empty()) {
+            jsonSaveFile["campaignId"] = activeCampaignId;
+        }
+        const auto& modVars = LuaRuntime::GetAllSaveVars();
+        if (!modVars.empty()) {
+            ordered_json mv = ordered_json::object();
+            for (const auto& [k, v] : modVars) {
+                mv[k] = v;
+            }
+            jsonSaveFile["modVars"] = mv;
+        }
 
         if (!jsonSaveFile.empty()) {
             std::string fileName = fmt::format("file{}.json", saveData->saveSlot);
-            std::string filePath = Ship::Context::GetPathRelativeToAppDirectory("saves/", "pm64");
+            std::string filePath = ActiveSaveDir();
 
             if (!fs::exists(filePath)) {
                 fs::create_directories(filePath);
@@ -553,14 +571,22 @@ void SaveManager_Init() {
         event->Cancelled = true;
 
         std::string fileName = fmt::format("file{}.json", ev->saveSlot);
-        std::string filePath = Ship::Context::GetPathRelativeToAppDirectory("saves/" + fileName, "pm64");
+        std::string filePath = Ship::Context::GetPathRelativeToAppDirectory(ModManager::GetSaveDirectory() + fileName, "pm64");
 
+        LuaRuntime::ClearSaveVars();
         if (fs::exists(filePath)) {
             std::ifstream inputFile(filePath);
             json jsonSave;
             inputFile >> jsonSave;
 
             gCurrentSaveFile = *ConvertJSON_to_SaveData(jsonSave);
+            if (jsonSave.contains("modVars") && jsonSave["modVars"].is_object()) {
+                for (const auto& [k, v] : jsonSave["modVars"].items()) {
+                    if (v.is_number_integer()) {
+                        LuaRuntime::SetSaveVar(k, v.get<int32_t>());
+                    }
+                }
+            }
         } else {
             SaveData* newSaveData = new SaveData();
             gCurrentSaveFile = *newSaveData;
@@ -573,7 +599,7 @@ void SaveManager_Init() {
         event->Cancelled = true;
 
         std::string fileName = fmt::format("file{}.json", ev->saveSlot);
-        std::string filePath = Ship::Context::GetPathRelativeToAppDirectory("saves/" + fileName, "pm64");
+        std::string filePath = Ship::Context::GetPathRelativeToAppDirectory(ModManager::GetSaveDirectory() + fileName, "pm64");
 
         if (fs::exists(filePath)) {
             fs::remove(filePath);

@@ -8,6 +8,9 @@
 #include "port/build.h"
 #include "port/enhancements/PortEnhancements.h"
 #include "port/enhancements/gameplay/ActorBlueprints.h"
+#include "port/mod/LuaRuntime.h"
+#include "port/mod/ModManager.h"
+#include "port/mod/TableOverlays.h"
 #include "port/interpolation/FrameInterpolation.h"
 #include "port/ui/cvar_prefixes.h"
 #include "port/audio/AudioVolume.h"
@@ -249,6 +252,9 @@ static void MountBuiltInFeatures() {
 // MQ Jr. enemy stats as a balance layer under the actor blueprint editor.
 // Blueprints are copied on load, so a change applies from the next battle.
 static void UpdateMQJrBalance() {
+    if (TableOverlays::HasCampaignActorBlueprints()) {
+        return;
+    }
     static int applied = -1;
     const int wanted = CVarGetInteger(CVAR_FEATURE("MQJrBalance"), 0) != 0 ? 1 : 0;
     if (wanted == applied) {
@@ -378,6 +384,10 @@ void GameEngine::FinishInit() {
         SPDLOG_INFO("Loading HD asset archive: paperboat-hd.o2r");
         archiveManager->AddArchive(hd_path);
     }
+#ifdef __ANDROID__
+    PaperboatApplyPendingSettings();
+#endif
+    ModManager::Init();
 #ifdef __ANDROID__
     MountBuiltInFeatures();
 #endif
@@ -959,6 +969,7 @@ void GameEngine::Create(int argc, char* argv[]) {
     instance->FinishInit();
     PaperboatGui::SetupGuiElements();
     PortEnhancements_Init();
+    LuaRuntime::RegisterEventHooks();
     ShipInit::InitAll();
     instance->AudioInit();
 }

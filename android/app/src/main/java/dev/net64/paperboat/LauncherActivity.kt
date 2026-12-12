@@ -34,6 +34,7 @@ class LauncherActivity : ComponentActivity() {
     private lateinit var loader: LinearLayout
     private var busy = true
     private var pendingSection = ""
+    private var playChoice: String? = null
     private lateinit var sounds: MenuSounds
     private val progressHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var extracting = false
@@ -49,7 +50,7 @@ class LauncherActivity : ComponentActivity() {
 
     private val pickRom =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri != null) importRom(uri)
+            if (uri != null) importRom(uri) else playChoice = null
         }
     private val openOptions = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) when (result.data?.getStringExtra("action")) {
@@ -66,6 +67,7 @@ class LauncherActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        playChoice = savedInstanceState?.getString("playChoice")
         sounds = MenuSounds(this)
         buildUi()
         prepare()
@@ -153,7 +155,7 @@ class LauncherActivity : ComponentActivity() {
     private fun selectMenuItem(index: Int) {
         if (busy) return
         when (index) {
-            0 -> launchSection("")
+            0 -> showCampaigns()
             1 -> openOptions.launch(Intent(this, PortOptionsActivity::class.java).putExtra("page","home"))
             2 -> openOptions.launch(Intent(this, PortOptionsActivity::class.java).putExtra("page","files"))
             3 -> openOptions.launch(Intent(this, PortOptionsActivity::class.java).putExtra("page","Cheats"))
@@ -161,9 +163,46 @@ class LauncherActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("playChoice", playChoice)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showCampaigns() {
+        busy = true
+        thread(name = "campaign-list") {
+            val installed = runCatching { ModStore.listCampaigns(this) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                busy = false
+                val paused = intent.getStringExtra("pausedCampaign")
+                val current = paused ?: EngineSettings.stringValue(this, "gSettings.ActiveCampaign", "")
+                val choices = linkedMapOf("" to "Paper Mario 64 · Original")
+                for (pack in ModStore.builtIns) choices[pack.id] = pack.title.substringBeforeLast(" ")
+                for (campaign in installed.getOrDefault(emptyList())) {
+                    if (campaign.id !in choices) choices[campaign.id] = campaign.name
+                }
+                CampaignPicker.show(this, sounds, choices, current) { id ->
+                    when {
+                        paused == id -> launchSection("")
+                        paused != null -> AlertDialog.Builder(this)
+                            .setTitle("Game paused")
+                            .setMessage("Resume and save your game, then use Main Menu in the pause screen before switching campaigns.")
+                            .setPositiveButton("Resume") { _, _ -> launchSection("") }
+                            .setNegativeButton("Back", null).show()
+                        else -> {
+                            playChoice = id
+                            launchSection("")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun launchSection(section: String) {
         pendingSection = section
-        if (GameAssets.isExtracted(this)) startGame()
+        if (GameAssets.isExtracted(this)) launchPrepared()
         else if (GameAssets.romFile(this).isFile) extractRom()
         else pickRom.launch(arrayOf("*/*"))
     }
@@ -243,7 +282,7 @@ class LauncherActivity : ComponentActivity() {
                     progress.progress = 100
                     status.text = "Installation complete — 100%"
                     sounds.installed()
-                    progressHandler.postDelayed({ startGame() }, 900)
+                    progressHandler.postDelayed({ launchPrepared() }, 900)
                 } else {
                     sounds.error()
                     setBusy(false, "$error\n\n$romInstructions")
@@ -261,6 +300,7 @@ class LauncherActivity : ComponentActivity() {
         loader.visibility = if (busy) View.VISIBLE else View.GONE
         menu.visibility = if (busy) View.GONE else View.VISIBLE
         if (!busy && message.isNotEmpty()) {
+            playChoice = null
             AlertDialog.Builder(this).setTitle("PaperBoat").setMessage(message)
                 .setPositiveButton("OK", null).show()
         }
@@ -270,6 +310,33 @@ class LauncherActivity : ComponentActivity() {
         if (busy) progress.isIndeterminate = true
         if (busy) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun launchPrepared() {
+        val id = playChoice ?: return startGame()
+        playChoice = null
+        val pack = ModStore.builtIns.firstOrNull { it.id == id }
+        setBusy(true, pack?.let { "Preparing ${it.title}…" } ?: "Starting game…")
+        thread(name = "play-campaign") {
+            val result = runCatching {
+                if (id.isNotEmpty() && ModStore.listCampaigns(this).none { it.id == id }) {
+                    checkNotNull(pack) { "This campaign is no longer installed." }
+                    val failure = ModStore.installCampaign(this, pack)
+                    check(failure == null) { failure.orEmpty() }
+                    check(ModStore.listCampaigns(this).any { it.id == id }) {
+                        "Could not verify the converted campaign."
+                    }
+                }
+                EngineSettings.changeString(this, "gSettings.ActiveCampaign", id)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.fold(onSuccess = { startGame() }, onFailure = {
+                    sounds.error()
+                    setBusy(false, it.message ?: "Could not start this campaign.")
+                })
+            }
         }
     }
 
